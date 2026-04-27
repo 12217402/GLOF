@@ -1,0 +1,301 @@
+# ============================================================
+#   GLOF EARLY WARNING SYSTEM — FULLY REACTIVE VERSION (FIXED)
+# ============================================================
+install.packages("dplyr")
+library(rlang)
+library(dplyr)
+remove.packages("rlang")
+install.packages("rlang")
+
+remove.packages("dplyr")
+install.packages("dplyr")
+library(shiny)
+library(shinydashboard)
+library(readxl)
+library(dplyr)
+library(leaflet)
+library(ggplot2)
+library(plotly)
+library(DT)
+
+# ------------------------------------------------------------
+# LOAD DATASET
+# ------------------------------------------------------------
+df <- read_excel("C:/Users/Abhinay/Downloads/GLOF_real_time_simulation_dataset.xlsx") %>%
+  arrange(timestamp)
+
+# Ensure timestamp is POSIXct
+df$timestamp <- as.POSIXct(df$timestamp, format="%Y-%m-%d %H:%M:%S")
+
+# Ensure numeric columns
+numeric_cols <- c("water_level_m","temperature_C","snow_depth_cm","seismic_activity_index","delta_water_level")
+df[numeric_cols] <- lapply(df[numeric_cols], as.numeric)
+
+round_val <- function(x) round(as.numeric(x), 2)
+
+# ------------------------------------------------------------
+# UI
+# ------------------------------------------------------------
+ui <- dashboardPage(
+  dashboardHeader(title = "GLOF Early Warning Dashboard"),
+  
+  dashboardSidebar(
+    sidebarMenu(
+      menuItem("Live Monitoring", tabName = "live", icon = icon("tachometer-alt")),
+      menuItem("Forecasting", tabName = "forecast", icon = icon("chart-line")),
+      menuItem("Interactive Charts", tabName = "charts", icon = icon("chart-area")),
+      menuItem("Map View", tabName = "map", icon = icon("map")),
+      menuItem("Dataset", tabName = "data", icon = icon("table"))
+    )
+  ),
+  
+  dashboardBody(
+    tabItems(
+      
+      # ======================= LIVE MONITORING =======================
+      tabItem(tabName = "live",
+              
+              fluidRow(
+                valueBoxOutput("water_level_box", width = 3),
+                valueBoxOutput("temp_box", width = 3),
+                valueBoxOutput("snow_box", width = 3),
+                valueBoxOutput("seismic_box", width = 3)
+              ),
+              
+              fluidRow(
+                box(width = 4, title = "Select Timestamp", solidHeader = TRUE,
+                    selectInput("ts_select", "Choose Timestamp:",
+                                choices = df$timestamp,
+                                selected = tail(df$timestamp,1))
+                ),
+                
+                box(width = 8, title = "Values at Selected Timestamp", solidHeader = TRUE,
+                    tableOutput("selectedRow"))
+              ),
+              
+              fluidRow(
+                box(width = 12, title = "Water Level Trend", solidHeader = TRUE,
+                    plotlyOutput("waterPlot"))
+              ),
+              
+              fluidRow(
+                box(width = 12, title = "Current Risk Level", solidHeader = TRUE,
+                    uiOutput("risk_ui"))
+              )
+      ),
+      
+      # ======================= FORECAST ===========================
+      tabItem(tabName = "forecast",
+              fluidRow(
+                box(width = 12, title = "6-Hour Forecast", solidHeader = TRUE,
+                    plotlyOutput("forecastPlot"))
+              )
+      ),
+      
+      # ======================= INTERACTIVE CHARTS =======================
+      tabItem(tabName = "charts",
+              
+              fluidRow(
+                box(width = 4, title = "Chart Controls", solidHeader = TRUE,
+                    selectInput("feature", "Select Feature:",
+                                choices = names(df)[sapply(df, is.numeric)]),
+                    
+                    selectInput("chartType", "Chart Type:",
+                                choices = c("Line", "Area", "Bar", "Scatter", "Step Line"))
+                ),
+                
+                box(width = 8, title = "Interactive Feature Plot", solidHeader = TRUE,
+                    plotlyOutput("featurePlot", height = "400px"))
+              )
+      ),
+      
+      # ======================= MAP VIEW ===========================
+      tabItem(tabName = "map",
+              box(width = 12, title = "Lake Location Map", solidHeader = TRUE,
+                  leafletOutput("lakeMap", height = "600px"))
+      ),
+      
+      # ======================= DATASET VIEW =====================
+      tabItem(tabName = "data",
+              box(width = 12, title = "Dataset Preview", solidHeader = TRUE,
+                  DTOutput("table"), height = "700px")
+      )
+    )
+  )
+)
+
+# ------------------------------------------------------------
+# SERVER — FULLY REACTIVE
+# ------------------------------------------------------------
+server <- function(input, output) {
+  
+  # ---- Reactives based on selected timestamp ----
+  filtered_df <- reactive({
+    req(input$ts_select)
+    ts <- as.POSIXct(input$ts_select, origin="1970-01-01")
+    df[df$timestamp <= ts, ]
+  })
+  
+  selected_point <- reactive({
+    req(input$ts_select)
+    ts <- as.POSIXct(input$ts_select, origin="1970-01-01")
+    df[df$timestamp == ts, ]
+  })
+  
+  # ---- ValueBoxes ----
+  output$water_level_box <- renderValueBox({
+    pt <- selected_point()
+    if(nrow(pt) == 0) return(NULL)
+    valueBox(round_val(pt$water_level_m),
+             "Water Level (m)", color = "aqua")
+  })
+  
+  output$temp_box <- renderValueBox({
+    pt <- selected_point()
+    if(nrow(pt) == 0) return(NULL)
+    valueBox(round_val(pt$temperature_C),
+             "Temperature (°C)", color = "yellow")
+  })
+  
+  output$snow_box <- renderValueBox({
+    pt <- selected_point()
+    if(nrow(pt) == 0) return(NULL)
+    valueBox(round_val(pt$snow_depth_cm),
+             "Snow Depth (cm)", color = "teal")
+  })
+  
+  output$seismic_box <- renderValueBox({
+    pt <- selected_point()
+    if(nrow(pt) == 0) return(NULL)
+    valueBox(round_val(pt$seismic_activity_index),
+             "Seismic Activity", color = "red")
+  })
+  
+  # ---- Selected Timestamp Table ----
+  output$selectedRow <- renderTable({
+    pt <- selected_point()
+    if(nrow(pt) == 0) return(NULL)
+    pt
+  })
+  
+  # ---- Water Level Plot ----
+  output$waterPlot <- renderPlotly({
+    df2 <- filtered_df()
+    pt <- selected_point()
+    if(nrow(df2) == 0 || nrow(pt) == 0) return(NULL)
+    
+    p <- ggplot(df2, aes(timestamp, water_level_m)) +
+      geom_line(color = "blue", linewidth = 1.4) +
+      geom_point(data = pt, aes(timestamp, water_level_m),
+                 color = "red", size = 4) +
+      theme_minimal() +
+      labs(title = "Water Level Trend", x = "Timestamp", y = "Water Level (m)")
+    
+    ggplotly(p)
+  })
+  
+  # ---- Risk Level ----
+  output$risk_ui <- renderUI({
+    pt <- selected_point()
+    if(nrow(pt) == 0) return(NULL)
+    
+    lvl <- pt$risk_level
+    ts <- format(pt$timestamp, "%Y-%m-%d %H:%M:%S")
+    
+    col <- ifelse(lvl == "High-Risk", "red",
+                  ifelse(lvl == "Warning", "orange", "green"))
+    
+    tags$div(
+      style = paste0(
+        "background-color:", col, "; ",
+        "color:white; padding:15px; border-radius:8px; text-align:center;"
+      ),
+      tags$h3("Current Risk Level"),
+      tags$h2(lvl, style = "font-weight:bold;"),
+      tags$p(paste("Timestamp:", ts))
+    )
+  })
+  
+  # ---- Forecast for 6 Hours ----
+  output$forecastPlot <- renderPlotly({
+    df2 <- filtered_df()
+    pt <- selected_point()
+    if(nrow(df2) == 0 || nrow(pt) == 0) return(NULL)
+    
+    slope <- mean(df2$delta_water_level, na.rm = TRUE)
+    future <- pt$water_level_m + cumsum(rep(slope, 24))
+    
+    future_df <- data.frame(step = 1:24, forecast = future)
+    
+    p <- ggplot(future_df, aes(step, forecast)) +
+      geom_line(color = "purple", linewidth = 1.4) +
+      theme_minimal() +
+      labs(title = "6-Hour Forecast (Based on Selected Timestamp)",
+           x = "Future (15 min steps)", y = "Predicted Water Level (m)")
+    
+    ggplotly(p)
+  })
+  
+  # ---- Interactive Feature Plot ----
+  output$featurePlot <- renderPlotly({
+    df2 <- filtered_df()
+    pt <- selected_point()
+    if(nrow(df2) == 0) return(NULL)
+    
+    feature <- input$feature
+    type <- input$chartType
+    
+    g <- ggplot(df2, aes(timestamp, .data[[feature]]))
+    
+    if (type == "Line")  g <- g + geom_line(color = "cyan", linewidth = 1.2)
+    if (type == "Area")  g <- g + geom_area(fill = "skyblue", alpha = 0.5)
+    if (type == "Bar")   g <- g + geom_bar(stat = "identity", fill = "orange")
+    if (type == "Scatter") g <- g + geom_point(color = "red")
+    if (type == "Step Line") g <- g + geom_step(color = "purple", linewidth = 1.2)
+    
+    # Highlight selected timestamp
+    if(nrow(pt) > 0){
+      g <- g + geom_point(data = pt, aes(timestamp, .data[[feature]]),
+                          color = "red", size = 3)
+    }
+    
+    g <- g + theme_minimal() +
+      labs(title = paste("Feature Plot:", feature), x = "Timestamp", y = feature)
+    
+    ggplotly(g)
+  })
+  
+  # ---- Map View ----
+  output$lakeMap <- renderLeaflet({
+    pt <- selected_point()
+    if(nrow(pt) == 0) return(NULL)
+    
+    marker_col <- ifelse(pt$risk_level == "High-Risk", "red",
+                         ifelse(pt$risk_level == "Warning", "orange", "green"))
+    
+    popup_html <- paste0(
+      "<b>Water Level:</b> ", round_val(pt$water_level_m), " m<br>",
+      "<b>Temperature:</b> ", round_val(pt$temperature_C), " °C<br>",
+      "<b>Risk:</b> ", pt$risk_level
+    )
+    
+    leaflet() %>%
+      addTiles() %>%
+      setView(lng = pt$longitude, lat = pt$latitude, zoom = 11) %>%
+      addCircleMarkers(
+        lng = pt$longitude, lat = pt$latitude,
+        radius = 10, color = marker_col, fillOpacity = 0.8,
+        popup = popup_html
+      )
+  })
+  
+  # ---- Data Table ----
+  output$table <- renderDT({
+    datatable(df, options = list(scrollX = TRUE, pageLength = 20))
+  })
+}
+
+# ------------------------------------------------------------
+# RUN APP
+# ------------------------------------------------------------
+shinyApp(ui, server)
